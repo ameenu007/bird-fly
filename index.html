@@ -1,0 +1,574 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>3D Flying Bird Game - Hard & Easy Levels</title>
+    <style>
+        body {
+            margin: 0;
+            overflow: hidden;
+            font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+            user-select: none;
+            background: #111;
+        }
+        #canvas-container {
+            width: 100vw;
+            height: 100vh;
+        }
+        #ui {
+            position: absolute;
+            top: 20px;
+            left: 20px;
+            color: white;
+            text-shadow: 0 2px 4px rgba(0,0,0,0.8);
+            pointer-events: none;
+        }
+        #score {
+            font-size: 32px;
+            font-weight: bold;
+        }
+        #mode-display {
+            font-size: 16px;
+            color: #00d2ff;
+            margin-top: 4px;
+            text-transform: uppercase;
+            font-weight: bold;
+        }
+        #instructions {
+            font-size: 14px;
+            opacity: 0.8;
+            margin-top: 8px;
+        }
+        .overlay-menu {
+            position: absolute;
+            top: 50%;
+            left: 50%;
+            transform: translate(-50%, -50%);
+            color: white;
+            text-align: center;
+            background: rgba(0, 0, 0, 0.85);
+            padding: 30px 40px;
+            border-radius: 16px;
+            box-shadow: 0 8px 32px rgba(0, 0, 0, 0.6);
+            backdrop-filter: blur(10px);
+            z-index: 10;
+        }
+        .overlay-menu h1 {
+            margin: 0 0 10px 0;
+            font-size: 38px;
+        }
+        .overlay-menu p {
+            font-size: 16px;
+            opacity: 0.8;
+            margin-bottom: 20px;
+        }
+        .btn-group {
+            display: flex;
+            gap: 15px;
+            justify-content: center;
+        }
+        .menu-btn {
+            border: none;
+            padding: 12px 26px;
+            font-size: 18px;
+            font-weight: bold;
+            border-radius: 8px;
+            cursor: pointer;
+            transition: transform 0.1s, background 0.2s;
+            color: white;
+        }
+        .btn-easy { background: #2ed573; }
+        .btn-easy:hover { background: #26af5f; transform: scale(1.05); }
+        .btn-hard { background: #ff4757; }
+        .btn-hard:hover { background: #e03242; transform: scale(1.05); }
+
+        #game-over { display: none; }
+        #warning-banner {
+            position: absolute;
+            top: 15%;
+            left: 50%;
+            transform: translate(-50%, -50%);
+            color: #ff4757;
+            font-size: 28px;
+            font-weight: bold;
+            text-shadow: 0 0 10px rgba(255, 71, 87, 0.8);
+            display: none;
+            pointer-events: none;
+        }
+    </style>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+</head>
+<body>
+
+    <div id="ui">
+        <div id="score">Score: 0</div>
+        <div id="mode-display">Mode: Easy</div>
+        <div id="instructions">Press <b>SPACE</b> or <b>CLICK</b> to flap wings</div>
+    </div>
+
+    <div id="warning-banner">⚠️ WARNING: PILLARS ARE NOW MOVING! ⚠️</div>
+
+    <!-- Start Menu -->
+    <div id="start-menu" class="overlay-menu">
+        <h1>3D FLAPPY BIRD</h1>
+        <p>Choose your difficulty level to start:</p>
+        <div class="btn-group">
+            <button class="menu-btn btn-easy" onclick="startGame('easy')">EASY</button>
+            <button class="menu-btn btn-hard" onclick="startGame('hard')">HARD</button>
+        </div>
+    </div>
+
+    <!-- Game Over Menu -->
+    <div id="game-over" class="overlay-menu">
+        <h1 style="color: #ff4757;">GAME OVER</h1>
+        <p id="final-score">Final Score: 0</p>
+        <div class="btn-group">
+            <button class="menu-btn btn-easy" onclick="restartGame()">Play Again</button>
+            <button class="menu-btn btn-hard" onclick="showStartMenu()">Change Mode</button>
+        </div>
+    </div>
+
+    <div id="canvas-container"></div>
+
+    <script>
+        // --- Web Audio API for Duck Quack Sound ---
+        let audioCtx = null;
+
+        function playDuckQuack() {
+            if (!audioCtx) {
+                audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+            }
+            if (audioCtx.state === 'suspended') {
+                audioCtx.resume();
+            }
+
+            const now = audioCtx.currentTime;
+
+            // Oscillator (Sawtooth waveform creates nasal/duck timbre)
+            const osc = audioCtx.createOscillator();
+            osc.type = 'sawtooth';
+
+            // Duck Quack pitch bend: 380Hz quickly dropping to 140Hz
+            osc.frequency.setValueAtTime(380, now);
+            osc.frequency.exponentialRampToValueAtTime(140, now + 0.16);
+
+            // Bandpass filter to sculpt the sound into a duck quack formant
+            const filter = audioCtx.createBiquadFilter();
+            filter.type = 'bandpass';
+            filter.frequency.setValueAtTime(750, now);
+            filter.Q.setValueAtTime(3.5, now);
+
+            // Volume Envelope
+            const gain = audioCtx.createGain();
+            gain.gain.setValueAtTime(0.3, now);
+            gain.gain.exponentialRampToValueAtTime(0.001, now + 0.16);
+
+            // Audio Routing
+            osc.connect(filter);
+            filter.connect(gain);
+            gain.connect(audioCtx.destination);
+
+            osc.start(now);
+            osc.stop(now + 0.16);
+        }
+
+        // --- Game Setup Variables ---
+        let scene, camera, renderer;
+        let birdGroup, leftWing, rightWing;
+        let obstacles = [];
+        let particles = [];
+        let score = 0;
+        let gameOver = false;
+        let gameStarted = false;
+        let currentMode = 'easy';
+        let clock = new THREE.Clock();
+        let movingPillarsUnlocked = false;
+
+        // Dynamic difficulty settings
+        let config = {
+            gravity: -22,
+            jumpStrength: 8.5,
+            speed: 12,
+            gapHeight: 8.5,
+            spacing: 20
+        };
+
+        let birdVelocity = 0;
+
+        function init() {
+            const container = document.getElementById('canvas-container');
+
+            scene = new THREE.Scene();
+            scene.background = new THREE.Color(0x1a0933);
+            scene.fog = new THREE.FogExp2(0x1a0933, 0.015);
+
+            camera = new THREE.PerspectiveCamera(60, window.innerWidth / window.innerHeight, 0.1, 1000);
+            camera.position.set(-12, 3, 16);
+            camera.lookAt(5, 0, 0);
+
+            renderer = new THREE.WebGLRenderer({ antialias: true });
+            renderer.setSize(window.innerWidth, window.innerHeight);
+            renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+            renderer.shadowMap.enabled = true;
+            renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+            renderer.toneMapping = THREE.ACESFilmicToneMapping;
+            renderer.toneMappingExposure = 1.2;
+            container.appendChild(renderer.domElement);
+
+            setupLighting();
+            createBird();
+            createEnvironment();
+
+            window.addEventListener('resize', onWindowResize);
+            window.addEventListener('keydown', (e) => {
+                if (e.code === 'Space') flap();
+            });
+            window.addEventListener('pointerdown', (e) => {
+                // Avoid flapping when clicking UI buttons
+                if (e.target.tagName !== 'BUTTON') flap();
+            });
+
+            animate();
+        }
+
+        function setupLighting() {
+            const ambientLight = new THREE.AmbientLight(0xffffff, 0.7);
+            scene.add(ambientLight);
+
+            const dirLight = new THREE.DirectionalLight(0xffaa55, 2.5);
+            dirLight.position.set(-20, 40, 20);
+            dirLight.castShadow = true;
+            dirLight.shadow.mapSize.width = 2048;
+            dirLight.shadow.mapSize.height = 2048;
+            scene.add(dirLight);
+
+            const pointLight = new THREE.PointLight(0x00d2ff, 1.5, 30);
+            pointLight.position.set(0, 0, 5);
+            scene.add(pointLight);
+        }
+
+        function createBird() {
+            birdGroup = new THREE.Group();
+
+            const bodyMat = new THREE.MeshStandardMaterial({ color: 0xff3366, roughness: 0.3, metalness: 0.1, flatShading: true });
+            const bellyMat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.5, flatShading: true });
+            const goldMat = new THREE.MeshStandardMaterial({ color: 0xffcc00, roughness: 0.2, metalness: 0.5 });
+
+            // Body
+            const bodyGeo = new THREE.ConeGeometry(0.8, 2.2, 8);
+            bodyGeo.rotateZ(-Math.PI / 2);
+            const body = new THREE.Mesh(bodyGeo, bodyMat);
+            body.castShadow = true;
+            birdGroup.add(body);
+
+            // Belly
+            const bellyGeo = new THREE.SphereGeometry(0.65, 8, 8);
+            bellyGeo.scale(1.2, 0.8, 0.8);
+            const belly = new THREE.Mesh(bellyGeo, bellyMat);
+            belly.position.set(-0.1, -0.2, 0);
+            birdGroup.add(belly);
+
+            // Head
+            const headGeo = new THREE.SphereGeometry(0.55, 12, 12);
+            const head = new THREE.Mesh(headGeo, bodyMat);
+            head.position.set(0.9, 0.3, 0);
+            birdGroup.add(head);
+
+            // Duck Beak
+            const beakGeo = new THREE.BoxGeometry(0.7, 0.2, 0.5);
+            const beak = new THREE.Mesh(beakGeo, goldMat);
+            beak.position.set(1.4, 0.2, 0);
+            birdGroup.add(beak);
+
+            // Eyes
+            const eyeGeo = new THREE.SphereGeometry(0.1, 8, 8);
+            const eyeMat = new THREE.MeshBasicMaterial({ color: 0x111111 });
+            const leftEye = new THREE.Mesh(eyeGeo, eyeMat);
+            leftEye.position.set(1.1, 0.45, 0.35);
+            const rightEye = leftEye.clone();
+            rightEye.position.z = -0.35;
+            birdGroup.add(leftEye);
+            birdGroup.add(rightEye);
+
+            // Wings
+            const wingShape = new THREE.Shape();
+            wingShape.moveTo(0, 0);
+            wingShape.lineTo(-0.8, 1.5);
+            wingShape.lineTo(0.5, 1.2);
+            wingShape.lineTo(0, 0);
+
+            const extrudeSettings = { depth: 0.05, bevelEnabled: true, bevelSegments: 2, steps: 1, bevelSize: 0.02, bevelThickness: 0.02 };
+            const wingGeo = new THREE.ExtrudeGeometry(wingShape, extrudeSettings);
+            wingGeo.rotateX(Math.PI / 2);
+
+            leftWing = new THREE.Mesh(wingGeo, bodyMat);
+            leftWing.position.set(0.2, 0.2, 0.4);
+            rightWing = new THREE.Mesh(wingGeo, bodyMat);
+            rightWing.position.set(0.2, 0.2, -0.4);
+            rightWing.scale.set(1, 1, -1);
+
+            birdGroup.add(leftWing);
+            birdGroup.add(rightWing);
+
+            scene.add(birdGroup);
+        }
+
+        function createEnvironment() {
+            const floorGeo = new THREE.PlaneGeometry(1000, 1000, 64, 64);
+            const floorMat = new THREE.MeshStandardMaterial({ color: 0x0d061a, roughness: 0.9, metalness: 0.1 });
+            const floor = new THREE.Mesh(floorGeo, floorMat);
+            floor.rotation.x = -Math.PI / 2;
+            floor.position.y = -18;
+            floor.receiveShadow = true;
+            scene.add(floor);
+
+            const grid = new THREE.GridHelper(1000, 100, 0xff0055, 0x331144);
+            grid.position.y = -17.9;
+            scene.add(grid);
+        }
+
+        function spawnObstacle(xPos) {
+            const obstacleGroup = new THREE.Group();
+            const gapY = (Math.random() - 0.5) * 8;
+            const height = 35;
+
+            const pillarMat = new THREE.MeshStandardMaterial({ color: 0x222533, roughness: 0.2, metalness: 0.8 });
+            const ringMat = new THREE.MeshStandardMaterial({
+                color: 0x00e5ff,
+                emissive: 0x0088cc,
+                emissiveIntensity: 0.6,
+                roughness: 0.1
+            });
+
+            // Top Pillar
+            const topGeo = new THREE.CylinderGeometry(1.5, 1.8, height, 16);
+            const topPillar = new THREE.Mesh(topGeo, pillarMat);
+            topPillar.position.y = gapY + config.gapHeight / 2 + height / 2;
+            topPillar.castShadow = true;
+
+            const ringGeo = new THREE.TorusGeometry(1.85, 0.15, 16, 32);
+            const topRing = new THREE.Mesh(ringGeo, ringMat);
+            topRing.rotation.x = Math.PI / 2;
+            topRing.position.y = gapY + config.gapHeight / 2 + 0.2;
+
+            // Bottom Pillar
+            const bottomPillar = new THREE.Mesh(topGeo, pillarMat);
+            bottomPillar.position.y = gapY - config.gapHeight / 2 - height / 2;
+            bottomPillar.castShadow = true;
+
+            const bottomRing = new THREE.Mesh(ringGeo, ringMat);
+            bottomRing.rotation.x = Math.PI / 2;
+            bottomRing.position.y = gapY - config.gapHeight / 2 - 0.2;
+
+            obstacleGroup.add(topPillar);
+            obstacleGroup.add(topRing);
+            obstacleGroup.add(bottomPillar);
+            obstacleGroup.add(bottomRing);
+
+            obstacleGroup.position.x = xPos;
+            obstacleGroup.passed = false;
+            obstacleGroup.baseGapY = gapY;
+            obstacleGroup.gapY = gapY;
+            obstacleGroup.moveSpeed = 2 + Math.random() * 2;
+            obstacleGroup.moveOffset = Math.random() * Math.PI * 2;
+
+            scene.add(obstacleGroup);
+            obstacles.push(obstacleGroup);
+        }
+
+        function spawnParticle() {
+            const pGeo = new THREE.SphereGeometry(0.12, 6, 6);
+            const pMat = new THREE.MeshBasicMaterial({
+                color: Math.random() > 0.5 ? 0xff3366 : 0x00d2ff,
+                transparent: true,
+                opacity: 0.8
+            });
+            const p = new THREE.Mesh(pGeo, pMat);
+            p.position.copy(birdGroup.position);
+            p.position.x -= 0.8;
+            scene.add(p);
+            particles.push({ mesh: p, life: 1.0 });
+        }
+
+        function flap() {
+            if (gameOver || !gameStarted) return;
+            birdVelocity = config.jumpStrength;
+            playDuckQuack(); // Quack sound on wing flap
+        }
+
+        function startGame(mode) {
+            currentMode = mode;
+            if (mode === 'easy') {
+                config = { gravity: -20, jumpStrength: 8.0, speed: 11, gapHeight: 9.5, spacing: 22 };
+                document.getElementById('mode-display').innerText = 'Mode: Easy';
+                document.getElementById('mode-display').style.color = '#2ed573';
+            } else { // Hard mode
+                config = { gravity: -24, jumpStrength: 9.2, speed: 17, gapHeight: 6.8, spacing: 16 };
+                document.getElementById('mode-display').innerText = 'Mode: Hard';
+                document.getElementById('mode-display').style.color = '#ff4757';
+            }
+
+            document.getElementById('start-menu').style.display = 'none';
+            resetGame();
+            gameStarted = true;
+        }
+
+        function showStartMenu() {
+            document.getElementById('game-over').style.display = 'none';
+            document.getElementById('start-menu').style.display = 'block';
+            gameStarted = false;
+        }
+
+        function checkCollisions() {
+            const birdY = birdGroup.position.y;
+
+            if (birdY > 15 || birdY < -15) {
+                endGame();
+                return;
+            }
+
+            for (let obs of obstacles) {
+                if (Math.abs(obs.position.x - birdGroup.position.x) < 1.6) {
+                    const topLimit = obs.gapY + config.gapHeight / 2 - 0.4;
+                    const bottomLimit = obs.gapY - config.gapHeight / 2 + 0.4;
+
+                    if (birdY > topLimit || birdY < bottomLimit) {
+                        endGame();
+                        return;
+                    }
+                }
+            }
+        }
+
+        function endGame() {
+            gameOver = true;
+            document.getElementById('final-score').innerText = `Final Score: ${score}`;
+            document.getElementById('game-over').style.display = 'block';
+            document.getElementById('warning-banner').style.display = 'none';
+        }
+
+        function restartGame() {
+            document.getElementById('game-over').style.display = 'none';
+            document.getElementById('warning-banner').style.display = 'none';
+            resetGame();
+        }
+
+        function resetGame() {
+            for (let obs of obstacles) scene.remove(obs);
+            obstacles = [];
+
+            for (let p of particles) scene.remove(p.mesh);
+            particles = [];
+
+            birdGroup.position.set(0, 0, 0);
+            birdVelocity = 0;
+            score = 0;
+            gameOver = false;
+            movingPillarsUnlocked = false;
+            document.getElementById('score').innerText = `Score: ${score}`;
+
+            for (let i = 0; i < 5; i++) {
+                spawnObstacle(25 + i * config.spacing);
+            }
+        }
+
+        function animate() {
+            requestAnimationFrame(animate);
+
+            const delta = clock.getDelta();
+            const time = clock.getElapsedTime();
+
+            if (gameStarted && !gameOver) {
+                birdVelocity += config.gravity * delta;
+                birdGroup.position.y += birdVelocity * delta;
+
+                birdGroup.rotation.z = Math.max(-Math.PI / 3, Math.min(Math.PI / 4, birdVelocity * 0.06));
+
+                const flapSpeed = birdVelocity > 0 ? 25 : 10;
+                const wingAngle = Math.sin(time * flapSpeed) * 0.6;
+                leftWing.rotation.y = wingAngle;
+                rightWing.rotation.y = -wingAngle;
+
+                if (Math.random() > 0.3) spawnParticle();
+
+                // Check for score 40 trigger on Hard Mode
+                if (currentMode === 'hard' && score >= 40 && !movingPillarsUnlocked) {
+                    movingPillarsUnlocked = true;
+                    const banner = document.getElementById('warning-banner');
+                    banner.style.display = 'block';
+                    setTimeout(() => { banner.style.display = 'none'; }, 3000);
+                }
+
+                // Move & update obstacles
+                for (let i = obstacles.length - 1; i >= 0; i--) {
+                    const obs = obstacles[i];
+                    obs.position.x -= config.speed * delta;
+
+                    // Hard Mode Dynamic Moving Pillars (Score >= 40)
+                    if (currentMode === 'hard' && score >= 40) {
+                        obs.gapY = obs.baseGapY + Math.sin(time * obs.moveSpeed + obs.moveOffset) * 3.5;
+                        const height = 35;
+
+                        // Reposition top & bottom pillars dynamically
+                        obs.children[0].position.y = obs.gapY + config.gapHeight / 2 + height / 2;
+                        obs.children[1].position.y = obs.gapY + config.gapHeight / 2 + 0.2;
+                        obs.children[2].position.y = obs.gapY - config.gapHeight / 2 - height / 2;
+                        obs.children[3].position.y = obs.gapY - config.gapHeight / 2 - 0.2;
+
+                        // Turn rings red to indicate moving hazard
+                        obs.children[1].material.color.setHex(0xff0055);
+                        obs.children[1].material.emissive.setHex(0xff0022);
+                        obs.children[3].material.color.setHex(0xff0055);
+                        obs.children[3].material.emissive.setHex(0xff0022);
+                    }
+
+                    // Score Increment
+                    if (!obs.passed && obs.position.x < birdGroup.position.x) {
+                        obs.passed = true;
+                        score++;
+                        document.getElementById('score').innerText = `Score: ${score}`;
+                    }
+
+                    // Recycle Pillars
+                    if (obs.position.x < -20) {
+                        scene.remove(obs);
+                        obstacles.splice(i, 1);
+                        const lastX = obstacles[obstacles.length - 1].position.x;
+                        spawnObstacle(lastX + config.spacing);
+                    }
+                }
+
+                checkCollisions();
+            } else if (gameOver) {
+                if (birdGroup.position.y > -17) {
+                    birdGroup.position.y += config.gravity * delta;
+                    birdGroup.rotation.z -= 3 * delta;
+                }
+            }
+
+            // Update particles
+            for (let i = particles.length - 1; i >= 0; i--) {
+                const p = particles[i];
+                p.life -= delta * 2;
+                p.mesh.scale.multiplyScalar(0.95);
+                p.mesh.position.x -= config.speed * delta * 0.3;
+                if (p.life <= 0) {
+                    scene.remove(p.mesh);
+                    particles.splice(i, 1);
+                }
+            }
+
+            renderer.render(scene, camera);
+        }
+
+        function onWindowResize() {
+            camera.aspect = window.innerWidth / window.innerHeight;
+            camera.updateProjectionMatrix();
+            renderer.setSize(window.innerWidth, window.innerHeight);
+        }
+
+        window.onload = init;
+    </script>
+</body>
+</html>
